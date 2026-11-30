@@ -4,10 +4,22 @@
 
 # BTC race bot
 
-This entry uses a deterministic dip-and-hold strategy for CBBTC. It records the
-first close as a reference, buys the full cash balance after a 0.5% dip, and
-tracks the highest close after the fill. A close 3% below that peak triggers one
-full-position trailing-stop sale. A rejected buy is retried on the next bar.
+This entry uses a deterministic starter, dip/breakout and trailing-stop strategy
+for CBBTC. It records the first close as a reference. On the first tradable batch
+with no CBBTC and no filled trade, it buys a 2 USDC starter (2,000,000 quote
+units). The starter stays with the main position; it does not activate the stop.
+
+Once per window, a close at least 0.5% below or 1% above the reference triggers
+one buy using all remaining cash. A rejected entry is retried on the next bar,
+even if the price moves back inside the trigger levels. Both buys allow 150 bps
+slippage, and each reply contains at most one order.
+
+After the main entry fills, the bot tracks the highest close since that fill.
+A close strictly more than 2% below that peak triggers a sale of the full held
+quantity, including the starter, with 300 bps slippage. Rejected exits are retried;
+after the sale the bot stays flat for the rest of the window. If no main entry
+triggers, the starter remains until the harness flattens it at the window end.
+Missing bars are skipped and warm-up batches never place orders.
 
 The bot uses only Python 3.13's standard library and the vendored protocol shim.
 The rules run identically on every window and do not read a clock or use a
@@ -27,3 +39,8 @@ The research replay can be run with:
 ```sh
 python3 tools/backtest.py
 ```
+
+The research replay uses the strategy from `main.py`, next-bar open fills and an
+approximate 13 bps cost per side. It includes the starter, a single main entry,
+the 2% stop and final flattening. It does not model grader rejections, integer
+token rounding or size-dependent impact; use `grade-local` for official metrics.

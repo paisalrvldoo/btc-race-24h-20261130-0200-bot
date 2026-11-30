@@ -1,11 +1,13 @@
-"""One dip entry, then hold until a trailing stop; identical rules in every window."""
+"""A starter, one dip or breakout entry, then a trailing stop in every window."""
 
 from fractions import Fraction
 import os
 import sys
 
 DIP = Fraction("0.005")
-STOP = Fraction("0.03")
+BREAKOUT = Fraction("0.01")
+STOP = Fraction("0.02")
+STARTER = 2_000_000
 MAX_SLIPPAGE_BPS = 150
 SYMBOL = "CBBTC"
 
@@ -20,12 +22,20 @@ class DipAndHold:
         self.entered = False
         self.entry_triggered = False
         self.stopping = False
+        self.made_trade = False
+        self.main_qty_before = None
 
     def on_batch(self, state, batch):
         # Orders fill on the next bar; account state already includes those fills here.
         holding = state.positions.get(SYMBOL)
-        if holding and holding.qty > 0:
-            self.entered = True
+        qty = holding.qty if holding else 0
+        if qty > 0:
+            self.made_trade = True
+        if self.main_qty_before is not None:
+            # Only an increase after a main order counts as its fill, not the starter.
+            if qty > self.main_qty_before:
+                self.entered = True
+            self.main_qty_before = None
         bar = next((b for b in batch["bars"] if b["symbol"] == SYMBOL), None)
         # Missing minutes are valid protocol input; keep state unchanged and wait.
         if bar is None:
@@ -33,18 +43,23 @@ class DipAndHold:
         close = int(bar["c"])
         if self.ref is None:
             self.ref = close
-        if holding and holding.qty > 0:
+        if self.entered and qty > 0:
             self.peak = close if self.peak is None else max(self.peak, close)
             if close < self.peak * (1 - STOP):
                 self.stopping = True
-            if self.stopping and not state.warming_up and holding.qty > 0:
-                return [{"side": "sell", "symbol": SYMBOL, "qty": holding.qty,
-                         "max_slippage_bps": MAX_SLIPPAGE_BPS}]
+            if self.stopping and not state.warming_up:
+                return [{"side": "sell", "symbol": SYMBOL, "qty": qty,
+                         "max_slippage_bps": 300}]
         elif not self.entered:
-            if close <= self.ref * (1 - DIP):
+            if close <= self.ref * (1 - DIP) or close >= self.ref * (1 + BREAKOUT):
                 self.entry_triggered = True
+            if not state.warming_up and qty == 0 and not self.made_trade:
+                return [{"side": "buy", "symbol": SYMBOL,
+                         "notional_quote_units": STARTER,
+                         "max_slippage_bps": MAX_SLIPPAGE_BPS}]
             if self.entry_triggered and not state.warming_up and state.cash > 0:
-                # A rejected buy leaves us flat, so this intentionally retries on the next bar.
+                # A rejection leaves quantity unchanged; retry even if the trigger recedes.
+                self.main_qty_before = qty
                 return [{"side": "buy", "symbol": SYMBOL,
                          "notional_quote_units": state.cash,
                          "max_slippage_bps": MAX_SLIPPAGE_BPS}]
