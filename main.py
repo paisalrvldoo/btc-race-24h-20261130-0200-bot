@@ -22,10 +22,12 @@ class DipAndHold:
         self.stopping = False
 
     def on_batch(self, state, batch):
+        # Orders fill on the next bar; account state already includes those fills here.
         holding = state.positions.get(SYMBOL)
         if holding and holding.qty > 0:
             self.entered = True
         bar = next((b for b in batch["bars"] if b["symbol"] == SYMBOL), None)
+        # Missing minutes are valid protocol input; keep state unchanged and wait.
         if bar is None:
             return []
         close = int(bar["c"])
@@ -35,13 +37,14 @@ class DipAndHold:
             self.peak = close if self.peak is None else max(self.peak, close)
             if close < self.peak * (1 - STOP):
                 self.stopping = True
-            if self.stopping and not state.warming_up:
+            if self.stopping and not state.warming_up and holding.qty > 0:
                 return [{"side": "sell", "symbol": SYMBOL, "qty": holding.qty,
                          "max_slippage_bps": MAX_SLIPPAGE_BPS}]
         elif not self.entered:
             if close <= self.ref * (1 - DIP):
                 self.entry_triggered = True
             if self.entry_triggered and not state.warming_up and state.cash > 0:
+                # A rejected buy leaves us flat, so this intentionally retries on the next bar.
                 return [{"side": "buy", "symbol": SYMBOL,
                          "notional_quote_units": state.cash,
                          "max_slippage_bps": MAX_SLIPPAGE_BPS}]
